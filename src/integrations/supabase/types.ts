@@ -25,6 +25,7 @@ export type Database = {
           phone: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           address?: string
           clinic_id: string
@@ -69,6 +70,7 @@ export type Database = {
           report_id: string | null
           sort_order: number
         }
+        ComputedFields: never
         Insert: {
           capture_source?: string
           captured_at?: string
@@ -126,6 +128,7 @@ export type Database = {
           updated_at: string
           website: string
         }
+        ComputedFields: never
         Insert: {
           address?: string
           clinic_name?: string
@@ -172,6 +175,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           clinic_stamp_url?: string | null
           created_at?: string
@@ -221,6 +225,7 @@ export type Database = {
           phone: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           age: number
           created_at?: string
@@ -264,6 +269,7 @@ export type Database = {
           shared_at: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           additional_notes?: string
           clinic_id?: string | null
