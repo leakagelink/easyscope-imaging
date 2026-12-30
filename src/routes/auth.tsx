@@ -74,7 +74,7 @@ function AuthPage() {
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="pw">Password</Label>
-              <Input id="pw" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} className="h-11" autoComplete={mode === "in" ? "current-password" : "new-password"} />
+              <Input id="pw" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} className="h-11" autoComplete={mode === "in" ? "current-password" : "new-password"} />
             </div>
             <Button type="submit" className="h-11" disabled={busy}>{busy ? "Please wait…" : mode === "in" ? "Sign in" : "Create account"}</Button>
           </form>
