@@ -1,197 +1,403 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { App } from "@capacitor/app";
 import { toast } from "sonner";
-import { Camera, FlipHorizontal, Flashlight, ImagePlus, Pause, Play, RotateCcw, Check, X, Info } from "lucide-react";
-import { browserCameraProvider, pickProvider, setTorch, setZoom, trackCapabilities, type DeviceStatus, type VideoInput } from "@/lib/device";
-import { captureStore, usePendingCaptures } from "@/lib/capture-store";
-import { validateImage } from "@/lib/data";
-import { Logo } from "@/components/logo";
+import {
+  ChevronLeft, Image as ImageIcon, ImagePlus,
+} from "lucide-react";
+import { browserCameraProvider, nativeBridgeProvider, selectProvider, subscribeUsbInputs, type CaptureProvider, type DeviceStatus, type VideoInput } from "@/lib/device";
+import { captureUsbPhoto, getUsbDebug, jpegBase64ToBlob, keepScreenAwake, listUsbCameras, requestNativeAccess, saveToPhoneGallery, setUsbPreviewLook, startUsbVideoRecord, stopUsbVideoRecord, subscribeHardwareShutter, subscribePreviewFrames, subscribeRecordLog } from "@/lib/easyscope-device";
+import { isNativePlatform } from "@/lib/platform";
+import { qk, saveCaptureToGallery, validateMedia } from "@/lib/data";
+import { snapshotLook } from "@/lib/preview-transform";
+import { LocalMediaThumb } from "@/components/media";
+import { MAX_RECORD_MS, recordMediaStream, stopRecorder } from "@/lib/record-video";
 import { Button } from "@/components/ui/button";
-import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/scan")({
   validateSearch: (s: Record<string, unknown>): { patient?: string | undefined } => (typeof s["patient"] === "string" ? { patient: s["patient"] } : {}),
   head: () => ({
     meta: [
-      { title: "Device / Scan — EasyScope" },
-      { name: "description", content: "Capture clinical photographs from a camera or compatible device." },
-      { property: "og:title", content: "Device / Scan — EasyScope" },
+      { title: "Camera — HanScope" },
+      { name: "description", content: "Live endoscope camera: photo, video and album." },
+      { property: "og:title", content: "Camera — HanScope" },
       { property: "og:description", content: "Live capture for clinical imaging." },
     ],
   }),
   component: ScanPage,
 });
 
-const STATUS: Record<DeviceStatus, string> = {
-  not_connected: "Device not connected",
-  searching: "Searching for device…",
-  connected: "Device connected",
-  preview: "Camera preview available",
-  capturing: "Capturing…",
-  unavailable: "Device unavailable",
-  denied: "Camera permission denied",
-};
-
 function ScanPage() {
-  const { patient } = Route.useSearch();
   const navigate = useNavigate();
-  const pending = usePendingCaptures();
+  const qc = useQueryClient();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<DeviceStatus>("not_connected");
   const [inputs, setInputs] = useState<VideoInput[]>([]);
   const [inputId, setInputId] = useState<string | undefined>();
-  const [track, setTrack] = useState<MediaStreamTrack | null>(null);
-  const [torch, setTorchOn] = useState(false);
-  const [zoom, setZoomV] = useState<number | null>(null);
-  const [frozen, setFrozen] = useState(false);
-  const [shot, setShot] = useState<{ blob: Blob; url: string } | null>(null);
-  const provider = pickProvider() ?? browserCameraProvider;
-  const caps = trackCapabilities(track);
+  const [lastSaved, setLastSaved] = useState<{ blob: Blob; url: string } | null>(null);
+  const [flash, setFlash] = useState(false);
+  const [mode, setMode] = useState<"photo" | "video">("photo");
+  const [recording, setRecording] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [liveUrl, setLiveUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [debug, setDebug] = useState<string>("");
+  const [recordLog, setRecordLog] = useState<string>("");
+  const providerRef = useRef<CaptureProvider>(isNativePlatform() ? nativeBridgeProvider : browserCameraProvider);
+  const liveRef = useRef(false);
+  const startingRef = useRef(false);
+  const nativeRecRef = useRef(false);
+  const streamRecRef = useRef<MediaRecorder | null>(null);
+  const recordTimerRef = useRef<number>(0);
+  const recordLimitRef = useRef<number>(0);
+  const capturingRef = useRef(false);
+  const captureRef = useRef<(jpeg?: string) => void>(() => undefined);
 
-  async function start(id?: string) {
-    if (!provider.isSupported() || !videoRef.current) { setStatus("unavailable"); return; }
+  async function start(next: CaptureProvider, id?: string) {
+    if (startingRef.current) return;
+    if (!next.isSupported()) { setStatus("unavailable"); return; }
+    startingRef.current = true;
     setStatus("searching");
+    setError(null);
     try {
-      const t = await provider.start(videoRef.current, id);
-      setTrack(t);
-      setInputs(await provider.listInputs());
-      setInputId(t?.getSettings().deviceId ?? id);
-      const c = trackCapabilities(t);
-      setZoomV(c.zoom ? c.zoom.min : null);
-      setTorchOn(false);
-      setFrozen(false);
-      setStatus("preview");
+      if (isNativePlatform()) {
+        const usb = await listUsbCameras().catch(() => []);
+        if (usb.length) setInputs(usb.map((d) => ({ id: String(d.deviceId), label: d.productName || "USB endoscope", external: true })));
+        if (!usb.some((d) => d.permission)) {
+          await requestNativeAccess().catch((e) => setDebug((prev) => `${prev}\naccess: ${(e as Error).message}`));
+        }
+        void getUsbDebug().then(setDebug).catch((e) => setDebug(String(e)));
+      }
+      const t = await next.start(videoRef.current ?? document.createElement("video"), id);
+      const found = await next.listInputs();
+      if (found.length) setInputs(found);
+      setInputId(t?.getSettings().deviceId ?? id ?? found[0]?.id);
+      if (isNativePlatform() && next.id === "native-bridge") {
+        liveRef.current = true;
+        setStatus("preview");
+      } else if (t || liveRef.current) {
+        liveRef.current = true;
+        setStatus("preview");
+      } else {
+        throw new Error("USB camera opened but no picture. Force-stop Inskam/UseePlus, unplug, tap OK on supercamera, then Try again.");
+      }
     } catch (e) {
-      setStatus((e as Error).name === "NotAllowedError" ? "denied" : "unavailable");
+      const message = (e as Error).message ?? "";
+      if (/preview stopped|preview restarted/i.test(message)) return;
+      setError(message);
+      liveRef.current = false;
+      if (isNativePlatform()) setDebug(await getUsbDebug().catch(() => message));
+      setStatus(/no usb camera|not connected|usb list is empty/i.test(message) ? "not_connected" : /permission/i.test(message) ? "denied" : "unavailable");
+    } finally {
+      startingRef.current = false;
     }
+  }
+
+  function useProvider(next: CaptureProvider, id?: string, restartNative = false) {
+    if (restartNative) {
+      setLiveUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+    }
+    providerRef.current = next;
+    return start(next, id);
   }
 
   useEffect(() => {
-    start();
-    return () => provider.stop();
+    let cancelled = false;
+    void (async () => {
+      const next = (await selectProvider()) ?? browserCameraProvider;
+      if (cancelled) return;
+      if (isNativePlatform()) {
+        await useProvider(nativeBridgeProvider);
+        return;
+      }
+      await useProvider(next);
+    })();
+    const unsubUsb = subscribeUsbInputs((found) => {
+      if (cancelled) return;
+      if (found.length) setInputs(found);
+    });
+    if (isNativePlatform()) {
+      void getUsbDebug().then(setDebug).catch((e) => setDebug(String(e)));
+    }
+    const poll = window.setInterval(() => {
+      if (cancelled || !isNativePlatform()) return;
+      void getUsbDebug().then(setDebug).catch((e) => setDebug(String(e)));
+      if (startingRef.current) return;
+      void listUsbCameras().then((usb) => {
+        if (cancelled) return;
+        if (usb.length) setInputs(usb.map((d) => ({ id: String(d.deviceId), label: d.productName || "USB endoscope", external: true })));
+      }).catch(() => undefined);
+    }, 4000);
+    const watchdog = window.setTimeout(() => {
+      if (cancelled || liveRef.current) return;
+      startingRef.current = false;
+      setStatus("unavailable");
+      setError("Please connect the device");
+      void getUsbDebug().then(setDebug).catch((e) => setDebug(String(e)));
+    }, 8000);
+    const unsubFrames = isNativePlatform() ? () => undefined : subscribePreviewFrames((blob) => {
+      if (providerRef.current.id !== "native-bridge") return;
+      const url = URL.createObjectURL(blob);
+      liveRef.current = true;
+      setStatus("preview");
+      setLiveUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return url;
+      });
+    });
+    const unsubShutter = subscribeHardwareShutter((jpeg) => captureRef.current(jpeg));
+    const unsubLog = subscribeRecordLog((text) => setRecordLog(text));
+    return () => {
+      cancelled = true;
+      unsubUsb();
+      unsubFrames();
+      unsubShutter();
+      unsubLog();
+      window.clearInterval(poll);
+      window.clearTimeout(watchdog);
+      window.clearInterval(recordTimerRef.current);
+      window.clearTimeout(recordLimitRef.current);
+      providerRef.current.stop();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function capture() {
-    if (!videoRef.current || status !== "preview") return;
-    setStatus("capturing");
+  function sourceLabel() {
+    return inputs.find((i) => i.id === inputId)?.external ? "device" : "camera";
+  }
+  async function saveNow(blob: Blob, kind: "photo" | "video") {
+    await saveToPhoneGallery(blob);
+    setLastSaved((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return { blob, url: URL.createObjectURL(blob) };
+    });
+    toast.success(kind === "video" ? "Video saved to phone gallery" : "Photo saved to phone gallery");
+    void saveCaptureToGallery(blob, sourceLabel())
+      .then(() => qc.invalidateQueries({ queryKey: qk.media }))
+      .catch(() => undefined);
+  }
+  async function capture(nativeJpeg?: string) {
+    if (status !== "preview" || capturingRef.current) return;
+    capturingRef.current = true;
+    setFlash(true);
+    window.setTimeout(() => setFlash(false), 140);
     try {
-      const blob = await provider.capture(videoRef.current);
-      setShot({ blob, url: URL.createObjectURL(blob) });
-    } finally { setStatus("preview"); }
-  }
-  function usePhoto() {
-    if (!shot) return;
-    captureStore.add(shot.blob, inputs.find((i) => i.id === inputId)?.external ? "device" : "camera");
-    URL.revokeObjectURL(shot.url);
-    setShot(null);
-    toast.success("Photo added");
-  }
-  function switchCam() {
-    if (inputs.length < 2) return;
-    const idx = inputs.findIndex((i) => i.id === inputId);
-    start(inputs[(idx + 1) % inputs.length]!.id);
-  }
-  function toggleFreeze() {
-    const v = videoRef.current;
-    if (!v) return;
-    if (frozen) v.play(); else v.pause();
-    setFrozen(!frozen);
-  }
-  function importFiles(files: FileList | null) {
-    for (const f of Array.from(files ?? [])) {
-      const err = validateImage(f);
-      if (err) toast.error(`${f.name}: ${err}`); else captureStore.add(f, "import");
+      if (nativeJpeg) {
+        const blob = jpegBase64ToBlob(nativeJpeg);
+        setLastSaved((prev) => {
+          if (prev) URL.revokeObjectURL(prev.url);
+          return { blob, url: URL.createObjectURL(blob) };
+        });
+        toast.success("Photo saved to phone gallery");
+        void saveCaptureToGallery(blob, sourceLabel())
+          .then(() => qc.invalidateQueries({ queryKey: qk.media }))
+          .catch(() => undefined);
+        return;
+      }
+      if (isNativePlatform() && providerRef.current.id === "native-bridge") {
+        const blob = await captureUsbPhoto();
+        await saveNow(blob, "photo");
+        return;
+      }
+      const source = liveUrl ?? (videoRef.current?.videoWidth ? videoRef.current : imgRef.current);
+      if (!source) throw new Error("Preview is not ready yet.");
+      const blob = await snapshotLook(source);
+      await saveNow(blob, "photo");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      capturingRef.current = false;
     }
   }
-
+  captureRef.current = capture;
+  useEffect(() => {
+    if (!isNativePlatform()) return;
+    // The client wants the plain camera picture: no zoom, rotate, mirror or light changes.
+    void setUsbPreviewLook({ rotate: 0, mirror: false, zoom: 1, brightness: 1, grayscale: false, frozen: false });
+  }, []);
+  useEffect(() => keepScreenAwake(), []);
+  // The phone's back button goes to the home screen instead of closing the app.
+  useEffect(() => {
+    if (!isNativePlatform()) return;
+    let remove: (() => Promise<void>) | undefined;
+    let gone = false;
+    void App.addListener("backButton", () => { void navigate({ to: "/dashboard" }); }).then((h) => {
+      if (gone) void h.remove();
+      else remove = () => h.remove();
+    }).catch(() => undefined);
+    return () => { gone = true; void remove?.(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  function clearRecordTimers() {
+    window.clearInterval(recordTimerRef.current);
+    window.clearTimeout(recordLimitRef.current);
+  }
+  async function stopRecord() {
+    clearRecordTimers();
+    const native = nativeRecRef.current;
+    const streamRec = streamRecRef.current;
+    nativeRecRef.current = false;
+    streamRecRef.current = null;
+    setRecording(false);
+    setElapsed(0);
+    try {
+      if (native) {
+        const { blob, log } = await stopUsbVideoRecord();
+        if (log) setRecordLog(log);
+        if (!blob || blob.size < 1000) throw new Error(log || "Video clip was empty. Try again.");
+        await saveNow(blob, "video");
+      } else {
+        const blob = streamRec ? await stopRecorder(streamRec) : null;
+        if (!blob || blob.size < 1000) throw new Error("Video clip was empty. Try again.");
+        await saveNow(blob, "video");
+      }
+    } catch (e) {
+      const message = (e as Error).message;
+      if (message) setRecordLog(message);
+      toast.error(message.split("\n")[0] || "Record failed");
+    }
+  }
+  async function startRecord() {
+    if (status !== "preview" || recording) return;
+    try {
+      const v = videoRef.current;
+      if (isNativePlatform() && providerRef.current.id === "native-bridge") {
+        setRecordLog("REC starting…");
+        await startUsbVideoRecord();
+        nativeRecRef.current = true;
+      } else if (v?.srcObject instanceof MediaStream) {
+        const rec = recordMediaStream(v.srcObject);
+        rec.start(250);
+        streamRecRef.current = rec;
+      } else {
+        throw new Error("Start live preview first, then record.");
+      }
+    } catch (e) {
+      nativeRecRef.current = false;
+      streamRecRef.current = null;
+      toast.error((e as Error).message);
+      if (isNativePlatform()) void getUsbDebug().then(setDebug).catch(() => undefined);
+      return;
+    }
+    setRecording(true);
+    setElapsed(0);
+    const started = Date.now();
+    recordTimerRef.current = window.setInterval(() => setElapsed(Date.now() - started), 250);
+    recordLimitRef.current = window.setTimeout(() => { void stopRecord(); }, MAX_RECORD_MS);
+  }
+  function shutter() {
+    if (mode === "video") {
+      if (recording) void stopRecord();
+      else void startRecord();
+      return;
+    }
+    void capture();
+  }
+  function importFiles(files: FileList | null) {
+    void (async () => {
+      for (const f of Array.from(files ?? [])) {
+        const err = validateMedia(f);
+        if (err) { toast.error(`${f.name}: ${err}`); continue; }
+        try { await saveNow(f, isVideoTypeGuess(f) ? "video" : "photo"); } catch (e) { toast.error((e as Error).message); }
+      }
+    })();
+  }
+  function isVideoTypeGuess(file: Blob) {
+    return file.type.startsWith("video/");
+  }
   const live = status === "preview" || status === "capturing";
-  const unavailable = status === "unavailable" || status === "denied";
+  function clock(ms: number) {
+    const s = Math.floor(ms / 1000);
+    return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  }
+  const unavailable = status === "unavailable" || status === "denied" || status === "not_connected";
 
   return (
-    <div className="-mx-4 -my-5 flex min-h-[calc(100dvh-4rem)] flex-col bg-viewer text-viewer-foreground md:mx-0 md:my-0 md:min-h-[80dvh] md:rounded-2xl">
-      <div className="flex items-center justify-between p-4">
-        <Logo className="[&_div]:text-viewer-foreground" />
-        <span className={cn("rounded-full px-3 py-1 text-xs font-medium", live ? "bg-success text-primary-foreground" : "bg-viewer-foreground/15")}>{STATUS[status]}</span>
-      </div>
+    <div data-camera-shell className="relative h-[100dvh] w-full overflow-hidden bg-black text-white">
+      <video ref={videoRef} playsInline muted className={cn("absolute inset-0 h-full w-full object-contain", (isNativePlatform() || !live || liveUrl) && "hidden")} />
+      {liveUrl && !isNativePlatform() && <img ref={imgRef} src={liveUrl} alt="" className="absolute inset-0 h-full w-full object-contain" />}
+      {flash && <div className="pointer-events-none absolute inset-0 z-30 bg-white/80" />}
 
-      <div className="relative mx-4 flex flex-1 items-center justify-center overflow-hidden rounded-2xl bg-viewer-foreground/5">
-        <video ref={videoRef} playsInline muted className={cn("h-full max-h-[60dvh] w-full object-contain", (!live || shot) && "hidden")} />
-        {shot && <img src={shot.url} alt="Captured" className="h-full max-h-[60dvh] w-full object-contain" />}
-        {unavailable && !shot && (
-          <div className="max-w-sm p-6 text-center">
-            <Info className="mx-auto h-8 w-8 opacity-70" />
-            <p className="mt-3 text-sm">
-              {status === "denied"
-                ? "Camera access was blocked. Allow camera permission in your browser settings, or import images instead."
-                : "Your device cannot be accessed directly on this platform. Capture using the device camera/app and import the image here."}
-            </p>
-            <div className="mt-4 flex justify-center gap-2">
-              <Button variant="secondary" onClick={() => start()}>Try again</Button>
-              <Button onClick={() => fileRef.current?.click()}><ImagePlus className="h-4 w-4" /> Import photos</Button>
+      {(unavailable || status === "searching") && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/70 px-8 text-center">
+          {status === "searching" && <div className="h-12 w-12 animate-spin rounded-full border-2 border-white/30 border-t-white" />}
+          <p className="text-lg font-medium">
+            {status === "searching" ? "Connecting…" : error || "Please connect the device"}
+          </p>
+          <p className="max-w-xs text-sm text-white/60">
+            {isNativePlatform()
+              ? "Plug in the USB endoscope. If a prompt appears, tap OK."
+              : status === "denied"
+                ? "Allow camera permission, or import photos."
+                : "Capture in the device app and import, or allow camera access."}
+          </p>
+          <div className="flex flex-wrap justify-center gap-3">
+            {isNativePlatform() && (
+              <Button className="h-11 rounded-full bg-white text-black hover:bg-white/90" onClick={() => {
+                liveRef.current = false;
+                startingRef.current = false;
+                void useProvider(nativeBridgeProvider, undefined, true);
+              }}>
+                Connect
+              </Button>
+            )}
+            <Button variant="secondary" className="h-11 rounded-full" onClick={() => { liveRef.current = false; startingRef.current = false; void useProvider(providerRef.current, undefined, true); }}>Retry</Button>
+            <Button variant="secondary" className="h-11 rounded-full" onClick={() => fileRef.current?.click()}><ImagePlus className="h-4 w-4" /> Album</Button>
+          </div>
+        </div>
+      )}
+
+      <>
+          <div className="absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/70 to-transparent px-2 pb-8 pt-[max(0.4rem,env(safe-area-inset-top))]">
+            <div className="flex items-center justify-between">
+              <button type="button" aria-label="Back" className="p-2" onClick={() => navigate({ to: "/dashboard" })}>
+                <ChevronLeft className="h-7 w-7" />
+              </button>
+              <button type="button" aria-label="Album" className="flex h-10 w-10 items-center justify-center text-white" onClick={() => navigate({ to: "/gallery" })}>
+                <ImageIcon className="h-6 w-6" />
+              </button>
+            </div>
+            {recording && (
+              <p className="mt-1 text-center text-sm font-semibold text-red-500">● {clock(elapsed)}</p>
+            )}
+          </div>
+
+          <div className="absolute inset-x-0 bottom-0 z-20 px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-10">
+            <div className="mb-5 flex items-center justify-center gap-10 text-base">
+              <button type="button" className={cn(mode === "photo" ? "text-white" : "text-white/40")} onClick={() => { if (!recording) setMode("photo"); }}>Photo</button>
+              <button type="button" className={cn(mode === "video" ? "text-white" : "text-white/40")} onClick={() => { if (!recording) setMode("video"); }}>Video</button>
+            </div>
+            <div className="flex items-center justify-between">
+              <button type="button" aria-label="Album" className="h-14 w-14 overflow-hidden rounded-md bg-white/10" onClick={() => navigate({ to: "/gallery" })}>
+                {lastSaved
+                  ? <LocalMediaThumb blob={lastSaved.blob} url={lastSaved.url} className="h-full w-full object-cover" />
+                  : <ImageIcon className="mx-auto h-6 w-6 text-white/70" />}
+              </button>
+              <button
+                aria-label={mode === "video" ? (recording ? "Stop recording" : "Start recording") : "Take photo"}
+                onClick={shutter}
+                disabled={!live}
+                className={cn(
+                  "flex h-[78px] w-[78px] items-center justify-center rounded-full disabled:opacity-40",
+                  recording ? "border-[4px] border-white" : "bg-[linear-gradient(135deg,var(--primary)_0%,var(--brand)_100%)] ring-2 ring-white/70",
+                )}
+              >
+                {recording ? <span className="h-8 w-8 rounded-md bg-brand" /> : <span className="h-[70px] w-[70px] rounded-full" />}
+              </button>
+              <span className="h-14 w-14" aria-hidden />
             </div>
           </div>
-        )}
-        {status === "searching" && <div className="h-10 w-10 animate-spin rounded-full border-2 border-viewer-foreground/30 border-t-viewer-foreground" />}
-      </div>
+      </>
 
-      {live && !shot && caps.zoom && zoom !== null && (
-        <div className="mx-6 mt-3 flex items-center gap-3 text-xs">
-          Zoom
-          <Slider min={caps.zoom.min} max={caps.zoom.max} step={caps.zoom.step || 0.1} value={[zoom]} onValueChange={([z]) => { if (z === undefined) return; setZoomV(z); if (track) setZoom(track, z); }} />
-        </div>
-      )}
+      <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" multiple hidden onChange={(e) => { importFiles(e.target.files); e.target.value = ""; }} />
 
-      <div className="p-4">
-        {shot ? (
-          <div className="grid grid-cols-2 gap-3">
-            <Button variant="secondary" className="h-14 text-base" onClick={() => { URL.revokeObjectURL(shot.url); setShot(null); }}><RotateCcw className="h-5 w-5" /> Retake</Button>
-            <Button className="h-14 text-base" onClick={usePhoto}><Check className="h-5 w-5" /> Use Photo</Button>
-          </div>
-        ) : (
-          <div className="flex items-center justify-around">
-            <CtrlBtn label="Import" onClick={() => fileRef.current?.click()}><ImagePlus /></CtrlBtn>
-            <CtrlBtn label="Switch" onClick={switchCam} disabled={inputs.length < 2}><FlipHorizontal /></CtrlBtn>
-            <button aria-label="Capture photo" onClick={capture} disabled={!live} className="flex h-20 w-20 items-center justify-center rounded-full border-4 border-viewer-foreground/80 bg-primary disabled:opacity-40">
-              <Camera className="h-8 w-8" />
-            </button>
-            <CtrlBtn label="Light" onClick={() => { if (track) { setTorch(track, !torch); setTorchOn(!torch); } }} disabled={!caps.torch} active={torch}><Flashlight /></CtrlBtn>
-            <CtrlBtn label={frozen ? "Resume" : "Freeze"} onClick={toggleFreeze} disabled={!live}>{frozen ? <Play /> : <Pause />}</CtrlBtn>
-          </div>
-        )}
-        {inputs.length > 1 && !shot && <p className="mt-2 text-center text-[11px] opacity-60">{inputs.find((i) => i.id === inputId)?.label}</p>}
-      </div>
-      <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" multiple hidden onChange={(e) => { importFiles(e.target.files); e.target.value = ""; }} />
-
-      {pending.length > 0 && (
-        <div className="border-t border-viewer-foreground/10 p-4">
-          <div className="flex gap-2 overflow-x-auto pb-2">
-            {pending.map((p) => (
-              <div key={p.id} className="relative shrink-0">
-                <img src={p.url} alt="Pending capture" className="h-16 w-16 rounded-lg object-cover" />
-                <button aria-label="Remove" onClick={() => captureStore.remove(p.id)} className="absolute -right-1 -top-1 rounded-full bg-destructive p-0.5"><X className="h-3 w-3" /></button>
-              </div>
-            ))}
-          </div>
-          <Button className="mt-2 h-12 w-full text-base" onClick={() => navigate({ to: "/reports/new", search: { patient } })}>
-            Continue to report ({pending.length})
-          </Button>
-        </div>
-      )}
-      <p className="px-4 pb-4 text-center text-[11px] opacity-60">
-        USB endoscopes work here only if your phone/browser exposes them as a camera. Otherwise capture in the device's own app and tap Import.
-      </p>
     </div>
-  );
-}
-
-function CtrlBtn({ label, children, onClick, disabled, active }: { label: string; children: React.ReactNode; onClick: () => void; disabled?: boolean; active?: boolean }) {
-  return (
-    <button onClick={onClick} disabled={disabled} className="flex flex-col items-center gap-1 text-[11px] disabled:opacity-30" aria-label={label}>
-      <span className={cn("flex h-12 w-12 items-center justify-center rounded-full bg-viewer-foreground/10 [&_svg]:h-5 [&_svg]:w-5", active && "bg-primary")}>{children}</span>
-      {label}
-    </button>
   );
 }

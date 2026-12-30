@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(easyscope_usb)
+add_library(easyscope_usb SHARED usb_ioctl.c)
+find_library(log-lib log)
+target_link_libraries(easyscope_usb ${log-lib})

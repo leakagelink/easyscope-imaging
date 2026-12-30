@@ -6,10 +6,27 @@
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
+// Native builds need a static client shell. The default `vite build` stays SSR for the web app.
+const nativeBuild =
+  process.env.CAPACITOR === "1" ||
+  (process.argv.includes("--mode") && process.argv[process.argv.indexOf("--mode") + 1] === "capacitor");
+
 export default defineConfig({
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
     server: { entry: "server" },
+    ...(nativeBuild
+      ? {
+          spa: {
+            enabled: true,
+            prerender: {
+              // Written as dist/client/index.html for Capacitor's webDir.
+              outputPath: "/index",
+            },
+          },
+        }
+      : {}),
   },
+  ...(nativeBuild ? { nitro: false as const } : {}),
 });

@@ -1,10 +1,13 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   LayoutDashboard, Users, FilePlus2, FileText, Images, ScanLine, Settings, MoreHorizontal, LogOut, PanelLeftClose, PanelLeft,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { listUsbCameras, watchUsbDevices } from "@/lib/easyscope-device";
+import { isNativePlatform } from "@/lib/platform";
+import { clearRoleCache } from "@/lib/admin";
 import { Logo, LogoMark } from "./logo";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
@@ -24,6 +27,7 @@ export function useSignOut() {
   const navigate = useNavigate();
   return async () => {
     await supabase.auth.signOut();
+    clearRoleCache();
     qc.clear();
     navigate({ to: "/auth" });
   };
@@ -33,13 +37,43 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [more, setMore] = useState(false);
   const signOut = useSignOut();
+  const navigate = useNavigate();
+  const openedUsb = useRef(false);
+  const cameraMode = useRouterState({ select: (s) => s.location.pathname.includes("/scan") || s.location.pathname.includes("/gallery") });
+
+  useEffect(() => {
+    if (!isNativePlatform()) return;
+    const openScan = (allowed: boolean) => {
+      if (!allowed) {
+        openedUsb.current = false;
+        return;
+      }
+      if (openedUsb.current) return;
+      const path = window.location.pathname;
+      if (path.includes("/scan") || path.includes("/reports/new")) {
+        openedUsb.current = true;
+        return;
+      }
+      openedUsb.current = true;
+      void navigate({ to: "/scan" });
+    };
+    let stop = () => {};
+    try {
+      stop = watchUsbDevices((devices) => openScan(devices.some((device) => device.permission)));
+      void listUsbCameras().then((devices) => openScan(devices.some((device) => device.permission))).catch(() => undefined);
+    } catch {
+      /* USB watch must not crash the app shell. */
+    }
+    return stop;
+  }, [navigate]);
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className={cn("min-h-screen", cameraMode ? "bg-transparent" : "bg-background")}>
       <aside
         className={cn(
           "fixed inset-y-0 left-0 z-30 hidden flex-col border-r bg-sidebar transition-[width] md:flex",
           collapsed ? "w-[72px]" : "w-64",
+          cameraMode && "md:hidden",
         )}
       >
         <div className="flex h-16 items-center justify-between px-4">
@@ -72,16 +106,16 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </aside>
 
-      <main className={cn("pb-24 md:pb-10", collapsed ? "md:pl-[72px]" : "md:pl-64")}>
-        <div className="mx-auto max-w-6xl px-4 py-5 md:px-8 md:py-8">{children}</div>
+      <main className={cn(cameraMode ? "p-0" : cn("pb-24 md:pb-10", collapsed ? "md:pl-[72px]" : "md:pl-64"))}>
+        {cameraMode ? children : <div className="mx-auto max-w-6xl px-4 py-5 md:px-8 md:py-8">{children}</div>}
       </main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-30 border-t bg-card pb-safe md:hidden">
+      <nav className={cn("fixed inset-x-0 bottom-0 z-30 border-t bg-card pb-safe md:hidden", cameraMode && "hidden")}>
         <div className="grid grid-cols-5">
           {[
             { to: "/dashboard", label: "Home", icon: LayoutDashboard },
             { to: "/patients", label: "Patients", icon: Users },
-            { to: "/scan", label: "Scan", icon: ScanLine },
+            { to: "/scan", label: "Camera", icon: ScanLine },
             { to: "/reports", label: "Reports", icon: FileText },
           ].map((n) => (
             <Link
@@ -92,7 +126,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               activeProps={{ className: "!text-primary" }}
             >
               {n.to === "/scan" ? (
-                <span className="-mt-6 flex h-12 w-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-card">
+                <span className="-mt-6 flex h-12 w-12 items-center justify-center rounded-full bg-[linear-gradient(135deg,var(--primary)_30%,var(--brand-strong)_100%)] text-primary-foreground shadow-card">
                   <n.icon className="h-6 w-6" />
                 </span>
               ) : (

@@ -5,12 +5,12 @@ import { toast } from "sonner";
 import { ArrowDown, ArrowUp, Camera, ImagePlus, Maximize2, ScanLine, Search, Star, UserPlus, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import {
-  extFor, fmtDate, makeReportNumber, qk, removeFiles, requireUid, todayISO, uploadFile, useClinics, useLocations, usePatients, validateImage,
+  extFor, fmtDate, isAlbumPatient, isVideoType, makeReportNumber, qk, removeFiles, requireUid, todayISO, uploadFile, useClinics, useLocations, usePatients, validateMedia,
   type Media, type Patient,
 } from "@/lib/data";
 import { captureStore } from "@/lib/capture-store";
 import { PatientForm } from "@/components/patient-form";
-import { SignedImage, Viewer } from "@/components/media";
+import { LocalMediaThumb, SignedImage, Viewer } from "@/components/media";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -26,9 +26,9 @@ export const Route = createFileRoute("/_authenticated/reports/new")({
   }),
   head: () => ({
     meta: [
-      { title: "New Report — EasyScope" },
+      { title: "New Report — HanScope" },
       { name: "description", content: "Create a clinical report with photographs and findings." },
-      { property: "og:title", content: "New Report — EasyScope" },
+      { property: "og:title", content: "New Report — HanScope" },
       { property: "og:description", content: "Clinical report editor." },
     ],
   }),
@@ -64,7 +64,7 @@ function ReportEditor() {
   const camRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const pending = captureStore.take();
+    const pending = captureStore.take().filter((p) => !isVideoType(p.blob.type));
     if (pending.length) setItems((it) => [...it, ...pending.map((p) => ({ key: p.id, kind: "new" as const, blob: p.blob, url: p.url, source: p.source, capturedAt: p.capturedAt }))]);
   }, []);
 
@@ -91,7 +91,8 @@ function ReportEditor() {
     if (!files) return;
     const add: Item[] = [];
     for (const f of Array.from(files)) {
-      const err = validateImage(f);
+      if (isVideoType(f.type)) { toast.error("Videos stay in Gallery. Reports use photos only."); continue; }
+      const err = validateMedia(f);
       if (err) { toast.error(`${f.name}: ${err}`); continue; }
       add.push({ key: crypto.randomUUID(), kind: "new", blob: f, url: URL.createObjectURL(f), source, capturedAt: new Date(f.lastModified || Date.now()).toISOString() });
     }
@@ -113,7 +114,7 @@ function ReportEditor() {
 
   async function save() {
     if (!patient) { toast.error("Select a patient first"); return; }
-    if (!items.length && !findings.trim() && !notes.trim()) { toast.error("Add at least one photograph or some findings"); return; }
+    if (!items.length && !findings.trim() && !notes.trim()) { toast.error("Add at least one photo or some findings"); return; }
     setSaving(true);
     try {
       const uid = await requireUid();
@@ -149,7 +150,7 @@ function ReportEditor() {
           const path = await uploadFile(it.blob, `media/${patient.id}`, extFor(type));
           const { error } = await supabase.from("clinical_media").insert({
             doctor_id: uid, patient_id: patient.id, report_id: reportId!, file_url: path, file_type: type,
-            file_name: `image-${i + 1}.${extFor(type)}`, capture_source: it.source, captured_at: it.capturedAt, sort_order: i,
+            file_name: `${isVideoType(type) ? "video" : "image"}-${i + 1}.${extFor(type)}`, capture_source: it.source, captured_at: it.capturedAt, sort_order: i,
           });
           if (error) throw error;
         }
@@ -187,8 +188,8 @@ function ReportEditor() {
         )}
       </Card>
 
-      <Card step="2" title="Clinical Photographs">
-        <div className="grid grid-cols-3 gap-2">
+      <Card step="2" title="Clinical photographs">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Button variant="outline" className="h-14 flex-col gap-1 text-xs" onClick={() => camRef.current?.click()}><Camera className="h-5 w-5" /> Capture Photo</Button>
           <Button variant="outline" className="h-14 flex-col gap-1 text-xs" onClick={() => fileRef.current?.click()}><ImagePlus className="h-5 w-5" /> Select from Phone</Button>
           <Button asChild variant="outline" className="h-14 flex-col gap-1 text-xs"><Link to="/scan" search={{ patient: patientId }}><ScanLine className="h-5 w-5" /> Scan / Device</Link></Button>
@@ -200,7 +201,9 @@ function ReportEditor() {
             {items.map((it, i) => (
               <div key={it.key} className="overflow-hidden rounded-xl border bg-card">
                 <button className="relative block w-full" onClick={() => setView(i)}>
-                  {it.kind === "new" ? <img src={it.url} alt={`Image ${i + 1}`} className="aspect-square w-full object-cover" /> : <SignedImage path={it.media.file_url} className="aspect-square w-full" />}
+                  {it.kind === "new"
+                    ? <LocalMediaThumb blob={it.blob} url={it.url} className="aspect-square w-full" />
+                    : <SignedImage path={it.media.file_url} type={it.media.file_type} className="aspect-square w-full" />}
                   <span className="absolute left-2 top-2 rounded-md bg-card/90 px-1.5 py-0.5 text-xs font-semibold">{i === 0 ? "Cover" : `#${i + 1}`}</span>
                   <Maximize2 className="absolute right-2 top-2 h-4 w-4 text-primary-foreground drop-shadow" />
                 </button>
@@ -249,7 +252,14 @@ function ReportEditor() {
       <PatientPicker open={picker} onOpenChange={setPicker} patients={patients} onPick={(p) => { setPatientId(p.id); setPicker(false); }} onNew={() => { setPicker(false); setNewPatient(true); }} />
       <PatientForm open={newPatient} onOpenChange={setNewPatient} onSaved={(p) => setPatientId(p.id)} />
       <Viewer
-        items={items.map((it) => ({ id: it.key, src: it.kind === "new" ? it.url : undefined, path: it.kind === "existing" ? it.media.file_url : undefined, title: patient?.name ?? "" }))}
+        items={items.map((it) => ({
+          id: it.key,
+          src: it.kind === "new" ? it.url : undefined,
+          path: it.kind === "existing" ? it.media.file_url : undefined,
+          blob: it.kind === "new" ? it.blob : undefined,
+          type: it.kind === "new" ? it.blob.type : it.media.file_type,
+          title: patient?.name ?? "",
+        }))}
         index={view} onIndex={setView} onClose={() => setView(null)}
       />
     </div>
@@ -273,7 +283,7 @@ function IconBtn({ label, children, ...p }: { label: string; children: React.Rea
 function PatientPicker({ open, onOpenChange, patients, onPick, onNew }: { open: boolean; onOpenChange: (o: boolean) => void; patients: Patient[]; onPick: (p: Patient) => void; onNew: () => void }) {
   const [q, setQ] = useState("");
   const t = q.toLowerCase();
-  const list = patients.filter((p) => !t || p.name.toLowerCase().includes(t) || (p.phone ?? "").includes(t) || (p.patient_id ?? "").toLowerCase().includes(t));
+  const list = patients.filter((p) => !isAlbumPatient(p) && (!t || p.name.toLowerCase().includes(t) || (p.phone ?? "").includes(t) || (p.patient_id ?? "").toLowerCase().includes(t)));
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85dvh] sm:max-w-md">

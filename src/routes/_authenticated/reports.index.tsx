@@ -15,9 +15,9 @@ import { cn } from "@/lib/utils";
 export const Route = createFileRoute("/_authenticated/reports/")({
   head: () => ({
     meta: [
-      { title: "Previous Reports — EasyScope" },
+      { title: "Previous Reports — HanScope" },
       { name: "description", content: "Search, view and share saved clinical reports." },
-      { property: "og:title", content: "Previous Reports — EasyScope" },
+      { property: "og:title", content: "Previous Reports — HanScope" },
       { property: "og:description", content: "All saved clinical reports." },
     ],
   }),

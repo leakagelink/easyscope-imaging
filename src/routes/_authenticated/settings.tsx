@@ -2,9 +2,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, Upload, LogOut } from "lucide-react";
+import { Plus, Pencil, Trash2, Upload, LogOut, KeyRound } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { extFor, qk, removeFiles, requireUid, uploadFile, useClinics, useDoctor, useLocations, validateImage, type ClinicLocation } from "@/lib/data";
+import { updateSavedPassword } from "@/lib/saved-login";
 import { SignedImage } from "@/components/media";
 import { Confirm } from "@/components/confirm";
 import { PageHeader, useSignOut } from "@/components/app-shell";
@@ -18,9 +19,9 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 export const Route = createFileRoute("/_authenticated/settings")({
   head: () => ({
     meta: [
-      { title: "Settings — EasyScope" },
+      { title: "Settings — HanScope" },
       { name: "description", content: "Doctor profile, signature, stamps and clinic details." },
-      { property: "og:title", content: "Settings — EasyScope" },
+      { property: "og:title", content: "Settings — HanScope" },
       { property: "og:description", content: "Configure your reports." },
     ],
   }),
@@ -118,6 +119,8 @@ function SettingsPage() {
         )}
       </Section>
 
+      <ChangePassword />
+
       <Button variant="outline" className="h-11" onClick={signOut}><LogOut className="h-4 w-4" /> Sign out</Button>
 
       <div className="fixed inset-x-0 bottom-16 z-20 border-t bg-card p-3 md:bottom-0 md:left-auto md:right-0 md:w-auto md:border-0 md:bg-transparent md:p-6">
@@ -126,6 +129,40 @@ function SettingsPage() {
 
       <LocationDialog value={loc} clinicId={clinic.id} onClose={() => setLoc(null)} />
     </div>
+  );
+}
+
+function ChangePassword() {
+  const [pw, setPw] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function save() {
+    if (pw !== again) { toast.error("The two passwords are not the same."); return; }
+    setBusy(true);
+    try {
+      // Password strength rules are set in the backend's auth settings.
+      const { data, error } = await supabase.auth.updateUser({ password: pw });
+      if (error) throw error;
+      updateSavedPassword(data.user?.email, pw);
+      setPw("");
+      setAgain("");
+      toast.success("Password changed.");
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <Section title="Change Password">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-1.5">
+          <Label>New Password</Label>
+          <Input type="password" autoComplete="new-password" className="h-11" value={pw} onChange={(e) => setPw(e.target.value)} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label>Repeat New Password</Label>
+          <Input type="password" autoComplete="new-password" className="h-11" value={again} onChange={(e) => setAgain(e.target.value)} />
+        </div>
+      </div>
+      <Button className="mt-4 h-11" disabled={busy || !pw} onClick={save}><KeyRound className="h-4 w-4" /> {busy ? "Saving…" : "Change Password"}</Button>
+    </Section>
   );
 }
 

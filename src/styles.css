@@ -23,6 +23,8 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
@@ -53,44 +55,47 @@
   --color-sidebar-ring: var(--sidebar-ring);
 }
 
+/* HanScope logo palette: indigo #3c3d7c, sky #52a1d0, steel #3b7090, ink #292735. */
 :root {
   --radius: 0.75rem;
-  --background: oklch(0.982 0.004 220);
-  --foreground: oklch(0.22 0.03 245);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.22 0.03 245);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.22 0.03 245);
-  --primary: oklch(0.5 0.1 210);
-  --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.955 0.012 215);
-  --secondary-foreground: oklch(0.3 0.05 230);
-  --muted: oklch(0.962 0.006 225);
-  --muted-foreground: oklch(0.5 0.025 245);
-  --accent: oklch(0.945 0.028 205);
-  --accent-foreground: oklch(0.36 0.08 212);
+  --brand: #52a1d0;
+  --brand-strong: #3b7090;
+  --background: #f6f7fb;
+  --foreground: #292735;
+  --card: #ffffff;
+  --card-foreground: #292735;
+  --popover: #ffffff;
+  --popover-foreground: #292735;
+  --primary: #3c3d7c;
+  --primary-foreground: #ffffff;
+  --secondary: #ececf6;
+  --secondary-foreground: #3c3d7c;
+  --muted: #f0f1f7;
+  --muted-foreground: #626379;
+  --accent: #e3f0f8;
+  --accent-foreground: #2f6180;
   --destructive: oklch(0.56 0.2 25);
   --destructive-foreground: oklch(0.99 0 0);
   --success: oklch(0.58 0.12 160);
-  --viewer: oklch(0.14 0.01 240);
-  --viewer-foreground: oklch(0.97 0 0);
-  --border: oklch(0.912 0.01 230);
-  --input: oklch(0.89 0.012 230);
-  --ring: oklch(0.5 0.1 210);
-  --shadow-card-value: 0 1px 2px oklch(0.22 0.03 245 / 0.04), 0 4px 16px oklch(0.22 0.03 245 / 0.05);
-  --chart-1: oklch(0.5 0.1 210);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
-  --sidebar: oklch(1 0 0);
-  --sidebar-foreground: oklch(0.3 0.03 245);
-  --sidebar-primary: oklch(0.5 0.1 210);
-  --sidebar-primary-foreground: oklch(0.99 0 0);
-  --sidebar-accent: oklch(0.945 0.028 205);
-  --sidebar-accent-foreground: oklch(0.36 0.08 212);
-  --sidebar-border: oklch(0.912 0.01 230);
-  --sidebar-ring: oklch(0.5 0.1 210);
+  --viewer: #14131c;
+  --viewer-foreground: #f7f7fa;
+  --border: #e1e2ee;
+  --input: #d6d8e8;
+  --ring: #52a1d0;
+  --shadow-card-value: 0 1px 2px rgb(60 61 124 / 0.05), 0 4px 16px rgb(60 61 124 / 0.07);
+  --chart-1: #3c3d7c;
+  --chart-2: #52a1d0;
+  --chart-3: #3b7090;
+  --chart-4: #8a8bc4;
+  --chart-5: #a9d0e8;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #3a3949;
+  --sidebar-primary: #3c3d7c;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e3f0f8;
+  --sidebar-accent-foreground: #2f6180;
+  --sidebar-border: #e1e2ee;
+  --sidebar-ring: #52a1d0;
 }
 
 @layer base {
@@ -102,6 +107,14 @@
     color: var(--color-foreground);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    padding-top: env(safe-area-inset-top);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+  body:has([data-camera-shell]) {
+    padding: 0;
+    overflow: hidden;
+    background-color: #000;
   }
   h1, h2, h3, h4 {
     font-family: var(--font-display);
@@ -114,4 +127,7 @@
 }
 @utility pb-safe {
   padding-bottom: env(safe-area-inset-bottom);
+}
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
 }

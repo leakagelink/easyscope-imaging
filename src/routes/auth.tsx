@@ -1,21 +1,23 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { DEFAULT_SETTINGS, loginToEmail, useAppSettings } from "@/lib/admin";
 import { toast } from "sonner";
 import { ShieldCheck } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { lovable } from "@/integrations/lovable/index";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { canSaveLogin, clearSavedLogin, readSavedLogin, sameEmail, saveLogin, type SavedLogin } from "@/lib/saved-login";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 export const Route = createFileRoute("/auth")({
   head: () => ({
     meta: [
-      { title: "Sign in — EasyScope" },
-      { name: "description", content: "Sign in to your EasyScope clinical imaging and reporting workspace." },
-      { property: "og:title", content: "Sign in — EasyScope" },
-      { property: "og:description", content: "Secure doctor sign-in for EasyScope." },
+      { title: "Sign in — HanScope" },
+      { name: "description", content: "Sign in to your HanScope clinical imaging and reporting workspace." },
+      { property: "og:title", content: "Sign in — HanScope" },
+      { property: "og:description", content: "Secure doctor sign-in for HanScope." },
     ],
   }),
   component: AuthPage,
@@ -23,10 +25,38 @@ export const Route = createFileRoute("/auth")({
 
 function AuthPage() {
   const navigate = useNavigate();
-  const [mode, setMode] = useState<"in" | "up">("in");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [canSave, setCanSave] = useState(false);
+  const [remember, setRemember] = useState(false);
+  const saved = useRef<SavedLogin | null>(null);
+  const supportEmail = useAppSettings().data?.support_email || DEFAULT_SETTINGS.support_email;
+
+  useEffect(() => {
+    setCanSave(canSaveLogin());
+    const login = readSavedLogin();
+    if (!login) return;
+    saved.current = login;
+    setEmail(login.email);
+    setPassword(login.password);
+    setRemember(true);
+  }, []);
+
+  function changeEmail(next: string) {
+    setEmail(next);
+    // A saved password belongs to one account, so drop it when another email is typed.
+    const login = saved.current;
+    if (login && password === login.password && !sameEmail(next, login.email)) setPassword("");
+  }
+
+  function changeRemember(next: boolean) {
+    setRemember(next);
+    if (!next) {
+      clearSavedLogin();
+      saved.current = null;
+    }
+  }
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => data.session && navigate({ to: "/dashboard" }));
@@ -38,15 +68,28 @@ function AuthPage() {
     e.preventDefault();
     setBusy(true);
     try {
-      if (mode === "in") {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
-      } else {
-        const { data, error } = await supabase.auth.signUp({
-          email, password, options: { emailRedirectTo: `${window.location.origin}/dashboard` },
-        });
-        if (error) throw error;
-        if (!data.session) toast.success("Check your email to confirm your account.");
+      const address = email.trim();
+      const { error } = await supabase.auth.signInWithPassword({ email: loginToEmail(address), password });
+      if (error) {
+        if (error.code === "user_banned" || /banned/i.test(error.message)) {
+          throw new Error("This account has been blocked. Please contact your HanScope representative.");
+        }
+        const login = saved.current;
+        const rejected = error.code === "invalid_credentials" || /invalid login credentials/i.test(error.message);
+        if (rejected && login && login.password === password && sameEmail(login.email, address)) {
+          clearSavedLogin();
+          saved.current = null;
+          setPassword("");
+          throw new Error("Your saved password no longer works. Please enter your current password.");
+        }
+        throw error;
+      }
+      if (canSave) {
+        if (!remember) clearSavedLogin();
+        else if (!saveLogin({ email: address, password })) {
+          clearSavedLogin();
+          toast.error("Signed in, but the password could not be saved on this device.");
+        }
       }
     } catch (err) {
       toast.error((err as Error).message);
@@ -55,36 +98,35 @@ function AuthPage() {
     }
   }
 
-  async function google() {
-    const r = await lovable.auth.signInWithOAuth("google", { redirect_uri: window.location.origin + "/auth" });
-    if (r.error) toast.error(r.error.message ?? "Google sign-in failed");
-  }
-
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4 py-10">
       <div className="w-full max-w-sm">
         <Logo tagline className="mb-8 justify-center" />
         <div className="rounded-2xl border bg-card p-6 shadow-card">
-          <h1 className="text-xl font-semibold">{mode === "in" ? "Doctor sign in" : "Create your account"}</h1>
+          <h1 className="text-xl font-semibold">Doctor sign in</h1>
           <p className="mt-1 text-sm text-muted-foreground">Access your patients, reports and clinical images.</p>
           <form onSubmit={submit} className="mt-6 grid gap-4">
             <div className="grid gap-1.5">
-              <Label htmlFor="email">Email</Label>
-              <Input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="h-11" autoComplete="email" />
+              <Label htmlFor="email">Email or Login ID</Label>
+              <Input id="email" name="email" type="text" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} required value={email} onChange={(e) => changeEmail(e.target.value)} className="h-11" autoComplete="username" />
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="pw">Password</Label>
-              <Input id="pw" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} className="h-11" autoComplete={mode === "in" ? "current-password" : "new-password"} />
+              <Input id="pw" name="password" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} className="h-11" autoComplete="current-password" />
             </div>
-            <Button type="submit" className="h-11" disabled={busy}>{busy ? "Please wait…" : mode === "in" ? "Sign in" : "Create account"}</Button>
+            {canSave && (
+              <div className="flex items-center gap-2.5 py-1">
+                <Checkbox id="save-login" aria-label="Save password on this device" className="h-5 w-5" checked={remember} onCheckedChange={(v) => changeRemember(v === true)} />
+                <Label htmlFor="save-login" className="cursor-pointer font-normal">Save password on this device</Label>
+              </div>
+            )}
+            <Button type="submit" className="h-11" disabled={busy}>{busy ? "Please wait…" : "Sign in"}</Button>
           </form>
-          <div className="my-4 flex items-center gap-3 text-xs text-muted-foreground"><div className="h-px flex-1 bg-border" />or<div className="h-px flex-1 bg-border" /></div>
-          <Button variant="outline" className="h-11 w-full" onClick={google}>Continue with Google</Button>
-          <p className="mt-5 text-center text-sm text-muted-foreground">
-            {mode === "in" ? "New to EasyScope?" : "Already have an account?"}{" "}
-            <button className="font-semibold text-primary" onClick={() => setMode(mode === "in" ? "up" : "in")}>
-              {mode === "in" ? "Create account" : "Sign in"}
-            </button>
+          <p className="mt-5 text-center text-sm text-muted-foreground">Don’t have login credentials yet? Please contact your HanScope representative to get access.</p>
+          <p className="mt-3 border-t pt-3 text-center text-sm text-muted-foreground">
+            Forgot your login credentials or password? Please email your invoice or your name and details to{" "}
+            <a href={`mailto:${supportEmail}?subject=HanScope%20login%20help`} className="font-medium text-brand-strong underline underline-offset-2">{supportEmail}</a>{" "}
+            to get them back.
           </p>
         </div>
         <p className="mt-6 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">

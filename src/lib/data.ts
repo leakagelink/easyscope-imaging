@@ -14,7 +14,9 @@ export type ReportWithPatient = Report & {
 
 export const BUCKET = "clinical";
 export const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+export const ALLOWED_VIDEO_TYPES = ["video/webm", "video/mp4", "video/quicktime", "video/x-m4v", "video/easyscope-clip"];
 export const MAX_FILE_BYTES = 15 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 80 * 1024 * 1024;
 
 export const qk = {
   patients: ["patients"] as const,
@@ -25,11 +27,60 @@ export const qk = {
   locations: ["locations"] as const,
 };
 
+export const ALBUM_PATIENT_CODE = "GALLERY";
+
 export async function requireUid(): Promise<string> {
   const { data } = await supabase.auth.getSession();
   const id = data.session?.user.id;
   if (!id) throw new Error("Please sign in again.");
   return id;
+}
+
+export function isAlbumPatient(p: { patient_id?: string | null }) {
+  return p.patient_id === ALBUM_PATIENT_CODE;
+}
+
+export async function saveCaptureToGallery(file: Blob, source: string) {
+  // Taken before the upload so it lines up with the copy saved on the phone.
+  const capturedAt = new Date().toISOString();
+  const err = validateMedia(file);
+  if (err) throw new Error(err);
+  const uid = await requireUid();
+  const patientId = await ensureAlbumPatient(uid);
+  const type = file.type || "image/jpeg";
+  const path = await uploadFile(file, `media/${patientId}`, extFor(type));
+  const { error } = await supabase.from("clinical_media").insert({
+    doctor_id: uid,
+    patient_id: patientId,
+    report_id: null,
+    file_url: path,
+    file_type: type,
+    file_name: `${isVideoType(type) ? "video" : "photo"}-${Date.now()}.${extFor(type)}`,
+    capture_source: source,
+    captured_at: capturedAt,
+    sort_order: 0,
+  });
+  if (error) throw error;
+  return path;
+}
+
+async function ensureAlbumPatient(uid: string) {
+  const { data } = await supabase.from("patients").select("id").eq("doctor_id", uid).eq("patient_id", ALBUM_PATIENT_CODE).maybeSingle();
+  if (data?.id) return data.id;
+  const ins = await supabase.from("patients").insert({
+    doctor_id: uid,
+    patient_id: ALBUM_PATIENT_CODE,
+    name: "Gallery",
+    age: 0,
+    gender: "Other",
+  }).select("id").single();
+  if (ins.error) throw ins.error;
+  return ins.data.id;
+}
+
+export function isVideoType(type: string | null | undefined, path?: string | null) {
+  if (type?.startsWith("video/") || type === "application/vnd.easyscope.clip") return true;
+  return !!path && /\.(webm|mp4|mov|m4v|escl)$/i.test(path);
 }
 
 export function validateImage(file: File | Blob): string | null {
@@ -38,22 +89,32 @@ export function validateImage(file: File | Blob): string | null {
   return null;
 }
 
+export function validateMedia(file: File | Blob): string | null {
+  if (isVideoType(file.type)) {
+    const ok = ALLOWED_VIDEO_TYPES.includes(file.type) || file.type.startsWith("video/webm") || file.type.startsWith("video/mp4");
+    if (!ok) return "Only MP4 or WebM video is allowed.";
+    if (file.size > MAX_VIDEO_BYTES) return "Video is larger than 80 MB.";
+    return null;
+  }
+  return validateImage(file);
+}
+
 export async function fetchPatients() {
-  const { data, error } = await supabase.from("patients").select("*").order("created_at", { ascending: false });
+  const { data, error } = await supabase.from("patients").select("*").eq("doctor_id", await requireUid()).order("created_at", { ascending: false });
   if (error) throw error;
   return data;
 }
 export async function fetchReports() {
   const { data, error } = await supabase
     .from("reports")
-    .select("*, patients(name, age, gender, patient_id, phone)")
+    .select("*, patients(name, age, gender, patient_id, phone)").eq("doctor_id", await requireUid())
     .order("report_date", { ascending: false })
     .order("created_at", { ascending: false });
   if (error) throw error;
   return data as ReportWithPatient[];
 }
 export async function fetchMedia() {
-  const { data, error } = await supabase.from("clinical_media").select("*").order("captured_at", { ascending: false });
+  const { data, error } = await supabase.from("clinical_media").select("*").eq("doctor_id", await requireUid()).order("captured_at", { ascending: false });
   if (error) throw error;
   return data;
 }
@@ -68,7 +129,7 @@ export async function fetchDoctor(): Promise<Doctor> {
 }
 export async function fetchClinics(): Promise<Clinic[]> {
   const uid = await requireUid();
-  const { data, error } = await supabase.from("clinics").select("*").order("is_primary", { ascending: false });
+  const { data, error } = await supabase.from("clinics").select("*").eq("doctor_id", uid).order("is_primary", { ascending: false });
   if (error) throw error;
   if (data.length) return data;
   const ins = await supabase.from("clinics").insert({ doctor_id: uid, is_primary: true }).select("*").single();
@@ -76,7 +137,7 @@ export async function fetchClinics(): Promise<Clinic[]> {
   return [ins.data];
 }
 export async function fetchLocations() {
-  const { data, error } = await supabase.from("clinic_locations").select("*").order("created_at");
+  const { data, error } = await supabase.from("clinic_locations").select("*").eq("doctor_id", await requireUid()).order("created_at");
   if (error) throw error;
   return data;
 }
@@ -103,6 +164,10 @@ export function extFor(type: string) {
   if (type === "image/png") return "png";
   if (type === "image/webp") return "webp";
   if (type === "application/pdf") return "pdf";
+  if (type.includes("easyscope-clip") || type === "application/vnd.easyscope.clip") return "escl";
+  if (type.includes("webm")) return "webm";
+  if (type.includes("mp4") || type === "video/x-m4v") return "mp4";
+  if (type === "video/quicktime") return "mov";
   return "jpg";
 }
 
@@ -134,7 +199,7 @@ export function makeReportNumber() {
   const d = new Date();
   const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
   const rnd = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `ES-${ymd}-${rnd}`;
+  return `HS-${ymd}-${rnd}`;
 }
 
 export async function deletePatientCascade(p: Patient) {

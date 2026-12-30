@@ -15,9 +15,9 @@ import { Images } from "lucide-react";
 export const Route = createFileRoute("/_authenticated/patients/$id")({
   head: () => ({
     meta: [
-      { title: "Patient — EasyScope" },
+      { title: "Patient — HanScope" },
       { name: "description", content: "Patient clinical profile, media and reports." },
-      { property: "og:title", content: "Patient — EasyScope" },
+      { property: "og:title", content: "Patient — HanScope" },
       { property: "og:description", content: "Patient clinical profile." },
     ],
   }),
@@ -105,7 +105,7 @@ function PatientPage() {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
               {media.map((m, i) => (
                 <button key={m.id} onClick={() => setView(i)} className="overflow-hidden rounded-xl border bg-card text-left">
-                  <SignedImage path={m.file_url} className="aspect-square w-full" />
+                  <SignedImage path={m.file_url} type={m.file_type} className="aspect-square w-full" />
                   <div className="p-2 text-xs text-muted-foreground">{fmtDate(m.captured_at)}{m.report_id ? ` · ${repNo(m.report_id) ?? ""}` : ""}</div>
                 </button>
               ))}
@@ -134,7 +134,7 @@ function PatientPage() {
           <ol className="space-y-4 rounded-2xl border bg-card p-5">
             {timeline.map((e, i) => (
               <li key={i} className="flex gap-3">
-                <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" />
+                <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand" />
                 <div><div className="text-sm font-medium">{e.text}</div><div className="text-xs text-muted-foreground">{new Date(e.at).toLocaleString()}</div></div>
               </li>
             ))}
@@ -143,7 +143,7 @@ function PatientPage() {
       </Tabs>
 
       <Viewer
-        items={media.map((m) => ({ id: m.id, path: m.file_url, title: p.name, subtitle: `${new Date(m.captured_at).toLocaleString()}${m.report_id ? ` · ${repNo(m.report_id) ?? ""}` : ""}`, reportId: m.report_id }))}
+        items={media.map((m) => ({ id: m.id, path: m.file_url, type: m.file_type, title: p.name, subtitle: `${new Date(m.captured_at).toLocaleString()}${m.report_id ? ` · ${repNo(m.report_id) ?? ""}` : ""}`, reportId: m.report_id }))}
         index={view}
         onIndex={setView}
         onClose={() => setView(null)}

@@ -1,7 +1,7 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { Plus, Search, Users } from "lucide-react";
-import { fmtDate, useMedia, usePatients, useReports } from "@/lib/data";
+import { fmtDate, isAlbumPatient, useMedia, usePatients, useReports } from "@/lib/data";
 import { EmptyState, PageHeader } from "@/components/app-shell";
 import { PatientForm } from "@/components/patient-form";
 import { Button } from "@/components/ui/button";
@@ -12,9 +12,9 @@ export const Route = createFileRoute("/_authenticated/patients/")({
   validateSearch: (s: Record<string, unknown>): { new?: boolean } => (s["new"] ? { new: true } : {}),
   head: () => ({
     meta: [
-      { title: "Patients — EasyScope" },
+      { title: "Patients — HanScope" },
       { name: "description", content: "Search and manage your patients." },
-      { property: "og:title", content: "Patients — EasyScope" },
+      { property: "og:title", content: "Patients — HanScope" },
       { property: "og:description", content: "Patient records with reports and clinical images." },
     ],
   }),
@@ -24,7 +24,8 @@ export const Route = createFileRoute("/_authenticated/patients/")({
 function PatientsPage() {
   const search = Route.useSearch();
   const navigate = useNavigate();
-  const { data: patients = [], isLoading } = usePatients();
+  const { data: allPatients = [], isLoading } = usePatients();
+  const patients = allPatients.filter((p) => !isAlbumPatient(p));
   const { data: reports = [] } = useReports();
   const { data: media = [] } = useMedia();
   const [q, setQ] = useState("");

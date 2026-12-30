@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo } from "react";
-import { FilePlus2, FileText, Images, ScanLine, Settings, UserPlus, Users } from "lucide-react";
-import { fmtDate, useClinics, useDoctor, useMedia, usePatients, useReports } from "@/lib/data";
+import { FilePlus2, FileText, Images, Megaphone, ScanLine, Settings, UserPlus, Users } from "lucide-react";
+import { useAppSettings } from "@/lib/admin";
+import { fmtDate, isAlbumPatient, useClinics, useDoctor, useMedia, usePatients, useReports } from "@/lib/data";
 import { Logo } from "@/components/logo";
 import { EmptyState } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
@@ -9,9 +10,9 @@ import { Button } from "@/components/ui/button";
 export const Route = createFileRoute("/_authenticated/dashboard")({
   head: () => ({
     meta: [
-      { title: "Dashboard — EasyScope" },
+      { title: "Dashboard — HanScope" },
       { name: "description", content: "Overview of patients, reports and clinical images." },
-      { property: "og:title", content: "Dashboard — EasyScope" },
+      { property: "og:title", content: "Dashboard — HanScope" },
       { property: "og:description", content: "Your clinic at a glance." },
     ],
   }),
@@ -19,12 +20,14 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
 });
 
 function Dashboard() {
-  const { data: patients = [] } = usePatients();
+  const { data: allPatients = [] } = usePatients();
+  const patients = allPatients.filter((p) => !isAlbumPatient(p));
   const { data: reports = [] } = useReports();
   const { data: media = [] } = useMedia();
   const { data: doctor } = useDoctor();
   const { data: clinics } = useClinics();
   const clinic = clinics?.[0];
+  const { data: appSettings } = useAppSettings();
 
   const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   const thisMonth = reports.filter((r) => new Date(r.report_date) >= monthStart).length;
@@ -60,6 +63,13 @@ function Dashboard() {
         </div>
       </header>
 
+      {appSettings?.announcement_enabled && appSettings.announcement.trim() && (
+        <div role="status" className="flex gap-3 rounded-2xl bg-accent p-4 text-sm text-accent-foreground">
+          <Megaphone className="mt-0.5 h-5 w-5 shrink-0" />
+          <p className="whitespace-pre-line">{appSettings.announcement}</p>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
           ["Total Patients", patients.length],
@@ -78,8 +88,8 @@ function Dashboard() {
         {[
           { to: "/patients", label: "New Patient", icon: UserPlus, search: { new: true } },
           { to: "/reports/new", label: "New Report", icon: FilePlus2 },
-          { to: "/scan", label: "Scan / Connect Device", icon: ScanLine },
-          { to: "/gallery", label: "Gallery", icon: Images },
+          { to: "/scan", label: "Camera", icon: ScanLine },
+          { to: "/gallery", label: "Photos", icon: Images },
         ].map((a, i) => (
           <Link
             key={a.label}
@@ -87,7 +97,7 @@ function Dashboard() {
             search={a.search as never}
             className={`flex h-20 items-center gap-3 rounded-2xl border px-4 font-semibold transition-colors ${i < 2 ? "border-primary bg-primary text-primary-foreground hover:bg-primary/90" : "bg-card hover:bg-muted"}`}
           >
-            <a.icon className="h-6 w-6 shrink-0" /> <span className="text-sm leading-tight">{a.label}</span>
+            <a.icon className={`h-6 w-6 shrink-0 ${i < 2 ? "" : "text-brand-strong"}`} /> <span className="text-sm leading-tight">{a.label}</span>
           </Link>
         ))}
       </div>
@@ -96,7 +106,7 @@ function Dashboard() {
         <section>
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-lg font-semibold">Recent Patients</h2>
-            <Link to="/patients" className="text-sm font-medium text-primary">View all</Link>
+            <Link to="/patients" className="text-sm font-medium text-brand-strong">View all</Link>
           </div>
           {patients.length === 0 ? (
             <EmptyState icon={Users} title="No patients yet" text="Add your first patient to start capturing and reporting." action={<Button asChild><Link to="/patients" search={{ new: true }}>Add Patient</Link></Button>} />
@@ -123,7 +133,7 @@ function Dashboard() {
         <section>
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-lg font-semibold">Recent Reports</h2>
-            <Link to="/reports" className="text-sm font-medium text-primary">View all</Link>
+            <Link to="/reports" className="text-sm font-medium text-brand-strong">View all</Link>
           </div>
           {reports.length === 0 ? (
             <EmptyState icon={FileText} title="No reports yet" text="Create a report with clinical photographs and findings." action={<Button asChild><Link to="/reports/new">Create Report</Link></Button>} />
